@@ -326,18 +326,20 @@ def _resolve_connection(
         api_style = _config_api_style(llm)
         style_source = "llm.api_style"
 
-    # Fallback: explicit purpose value wins. Otherwise only inherit from the
-    # connection that remains unchanged (global, or review for security).
+    # Fallback: explicit purpose value wins. Security then inherits review's
+    # fallback whenever it keeps the review connection — including when that
+    # connection is also the global one. Only a connection that no longer
+    # matches its parent may fall back to the global value.
     fallback_model: str | None
     if block and block.fallback_model is not None:
         fallback_model = block.fallback_model
         fallback_source = f"llm.purposes.{purpose}.fallback_model"
-    elif provider == global_provider and base_url == llm.base_url:
-        fallback_model = llm.fallback_model
-        fallback_source = "llm.fallback_model"
     elif parent is not None and provider == parent.provider and base_url == parent.base_url:
         fallback_model = parent.fallback_model
         fallback_source = parent.fallback_source
+    elif provider == global_provider and base_url == llm.base_url:
+        fallback_model = llm.fallback_model
+        fallback_source = "llm.fallback_model"
     else:
         fallback_model = None
         fallback_source = "none (connection changed)"

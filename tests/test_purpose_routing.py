@@ -422,6 +422,30 @@ class TestFallbackResolution:
         )
         assert resolve_purpose(config, "security").fallback_model == ("deepseek/deepseek-v4-flash")
 
+    def test_security_inherits_review_fallback_on_shared_global_connection(self):
+        """FBK-02: review's fallback outranks global when both share a connection."""
+        config = LLMConfig(
+            fallback_model="global-fallback",
+            purposes={
+                "review": {"fallback_model": "review-fallback"},
+                "security": {},
+            },
+        )
+        resolved = resolve_purposes(config)
+
+        assert resolved["review"].fallback_model == "review-fallback"
+        assert resolved["security"].fallback_model == "review-fallback"
+
+    def test_security_explicit_fallback_beats_inherited_review_fallback(self):
+        config = LLMConfig(
+            fallback_model="global-fallback",
+            purposes={
+                "review": {"fallback_model": "review-fallback"},
+                "security": {"fallback_model": "security-fallback"},
+            },
+        )
+        assert resolve_purpose(config, "security").fallback_model == "security-fallback"
+
     def test_security_changed_connection_drops_review_fallback(self):
         config = LLMConfig(
             purposes={
