@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -317,6 +318,7 @@ class TestReviewEngine:
         )
         llm.review = AsyncMock(side_effect=_review_side_effect)
         llm.complete = AsyncMock(return_value=good_response)
+        llm.complete_with_tools = AsyncMock(return_value=good_response)
         llm.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
         # Force two chunks by setting a very low token limit
@@ -517,6 +519,7 @@ class TestReviewEngine:
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.walkthrough = AsyncMock(return_value=_WALKTHROUGH_LLM_RESPONSE)
         llm.complete = AsyncMock(return_value=sample_llm_response_text)
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
         llm.count_tokens = MagicMock(return_value=100)
         llm.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
@@ -538,6 +541,7 @@ class TestReviewEngine:
         llm.walkthrough = AsyncMock(side_effect=RuntimeError("LLM exploded"))
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete = AsyncMock(return_value=sample_llm_response_text)
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
         llm.count_tokens = MagicMock(return_value=100)
         llm.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
@@ -946,6 +950,7 @@ class TestReviewEngine:
         llm.walkthrough = AsyncMock(return_value=_WALKTHROUGH_LLM_RESPONSE)
         llm.review = AsyncMock(return_value=chunk_response)
         llm.complete = AsyncMock(return_value=chunk_response)
+        llm.complete_with_tools = AsyncMock(return_value=chunk_response)
         llm.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
         config = MiraConfig()
@@ -1475,6 +1480,7 @@ class TestDryRun:
         )
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
 
         engine = ReviewEngine(
             config=MiraConfig(), llm=llm, provider=provider, bot_name="mira", dry_run=True
@@ -1591,6 +1597,7 @@ class TestThreadResolution:
         )
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
 
         engine = ReviewEngine(
             config=MiraConfig(), llm=llm, provider=provider_with_threads, bot_name="mira"
@@ -1620,6 +1627,7 @@ class TestThreadResolution:
         )
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
 
         config = MiraConfig()
         config.review.auto_resolve_conversations = False
@@ -1656,6 +1664,7 @@ class TestThreadResolution:
         )
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
 
         engine = ReviewEngine(
             config=MiraConfig(), llm=llm, provider=provider_with_threads, bot_name="mira"
@@ -1692,6 +1701,7 @@ class TestThreadResolution:
         )
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
 
         engine = ReviewEngine(
             config=MiraConfig(), llm=llm, provider=provider_with_threads, bot_name="mira"
@@ -1720,6 +1730,11 @@ class TestThreadResolution:
     ):
         """No LLM call or resolve when no unresolved threads exist."""
         mock_provider.get_unresolved_bot_threads = AsyncMock(return_value=[])
+        # Context building reads file content as text, not a mock object.
+        mock_provider.get_file_content = AsyncMock(return_value="line1\n" * 30)
+        cast(Any, mock_llm).complete_agentic = AsyncMock(
+            return_value={"content": "", "tool_calls": []}
+        )
 
         engine = ReviewEngine(
             config=MiraConfig(), llm=mock_llm, provider=mock_provider, bot_name="mira"
@@ -1736,6 +1751,10 @@ class TestThreadResolution:
         """Review continues even if thread resolution fails."""
         mock_provider.get_unresolved_bot_threads = AsyncMock(
             side_effect=RuntimeError("GraphQL exploded")
+        )
+        mock_provider.get_file_content = AsyncMock(return_value="line1\n" * 30)
+        cast(Any, mock_llm).complete_agentic = AsyncMock(
+            return_value={"content": "", "tool_calls": []}
         )
 
         engine = ReviewEngine(
