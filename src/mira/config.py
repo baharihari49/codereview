@@ -5,12 +5,13 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mira.exceptions import ConfigError
 
@@ -19,6 +20,84 @@ logger = logging.getLogger(__name__)
 IndexingTemperature = (
     Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] | Literal["omit"]
 )
+
+# `llm.purposes.<purpose>.provider` accepts the same backend kinds as the
+# top-level `llm.provider`, including the legacy Codex aliases.
+_PURPOSE_PROVIDER_ALIASES = {
+    "openai": "openai",
+    "bedrock": "bedrock",
+    "codex-cli": "codex-cli",
+    "codex_cli": "codex-cli",
+    "codex": "codex-cli",
+}
+_PURPOSE_NAMES = ("indexing", "review", "security")
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Vendors that are not served by Codex CLI, and the OpenAI-style prefixes it
+# does serve. Used only to reject obviously incompatible purpose
+# overrides (not to restrict free-form OpenAI-compatible model ids).
+_NON_CODEX_VENDORS = (
+    "anthropic",
+    "claude",
+    "cohere",
+    "command-r",
+    "deepseek",
+    "gemini",
+    "gemma",
+    "google",
+    "grok",
+    "llama",
+    "minimax",
+    "mistral",
+    "phi-",
+    "qwen",
+    "xai",
+)
+
+
+def normalize_purpose_provider(value: str) -> str:
+    """Normalize a purpose provider, raising for an unsupported backend."""
+    try:
+        return _PURPOSE_PROVIDER_ALIASES[value]
+    except KeyError:
+        supported = ", ".join(dict.fromkeys(_PURPOSE_PROVIDER_ALIASES))
+        raise ValueError(
+            f"unsupported LLM provider {value!r}; expected one of: {supported}"
+        ) from None
+
+
+def model_matches_provider(model: str, provider: str) -> bool:
+    """Whether ``model`` can plausibly run on ``provider``.
+
+    OpenAI-compatible endpoints accept free-form ids (the endpoint decides).
+    Bedrock and Codex CLI have recognizable id shapes, so a stale OpenRouter
+    id such as ``deepseek/deepseek-v4.1-flash`` is rejected before it is
+    handed to a Codex CLI invocation. Unknown bare ids are accepted for
+    Bedrock; Codex accepts OpenAI-style ids plus its default sentinel.
+    """
+    if provider == "openai":
+        return True
+    if provider == "codex-cli":
+        if model in {"", "default", "codex-default"} or model.startswith("openai/"):
+            return True
+        lowered = model.lower()
+        if "/" in model or any(vendor in lowered for vendor in _NON_CODEX_VENDORS):
+            return False
+        return lowered.startswith(("gpt", "o1", "o3", "o4", "codex"))
+    if provider == "bedrock":
+        if model.startswith("arn:aws:bedrock"):
+            return True
+        # Bedrock ids use dots/colons (anthropic.claude-…, amazon.nova-…),
+        # never OpenRouter's vendor/model form.
+        if "/" in model:
+            return False
+        lowered = model.lower()
+        if lowered.startswith(("gpt", "o1", "o3", "o4", "codex")):
+            return False
+        return "claude" not in lowered or lowered.startswith(
+            ("anthropic.", "us.anthropic.", "eu.anthropic.", "apac.anthropic.")
+        )
+    return True
+
 
 # `.mira.yaml` is the canonical per-repo override filename. `.mira.yaml`
 # is accepted for backward compat with repos that committed it before the
@@ -38,6 +117,119 @@ def _is_local_host(host: str) -> bool:
     return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
+def _validate_base_url_value(v: str) -> str:
+    """Validate an OpenAI-compatible endpoint (global and per-purpose)."""
+    parsed = urlparse(v)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"llm.base_url must be an http(s) URL, got {v!r}")
+    if parsed.scheme == "http" and not _is_local_host(parsed.hostname):
+        raise ValueError(
+            f"llm.base_url {v!r} uses plain http to a public host — use https "
+            "(http is allowed only for localhost, private IPs, and dotless "
+            "hostnames like docker-compose services)"
+        )
+    return v
+
+
+class LLMPurposeConfig(BaseModel):
+    """Optional per-purpose connection/provider override.
+
+    A purpose block is honoured only in deployment-owned configuration
+    (``mira.yaml`` / global defaults); the whole ``llm.purposes`` block is
+    stripped from untrusted repository overlays. Connection fields are
+    resolved field-by-field: purpose → review purpose (security only) →
+    global ``llm`` block. ``region``, ``aws_profile`` and the Codex
+    executable/auth/sandbox stay global on purpose.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str | None = None
+    fallback_model: str | None = None
+    provider: Literal["openai", "bedrock", "codex-cli", "codex_cli", "codex"] | None = None
+    base_url: str | None = None
+    api_key_env: str | None = None
+    api_style: Literal["chat", "responses"] | None = None
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _validate_provider(cls, v: Any) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("llm.purposes.<purpose>.provider must be a string")
+        return normalize_purpose_provider(v)
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, v: str | None) -> str | None:
+        return None if v is None else _validate_base_url_value(v)
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _validate_api_key_env(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return v
+        if not _ENV_VAR_NAME_RE.fullmatch(v):
+            raise ValueError(
+                "llm.purposes.<purpose>.api_key_env must be an environment "
+                f'variable name (or "" for no auth), got {v!r}'
+            )
+        return v
+
+    @field_validator("model", "fallback_model")
+    @classmethod
+    def _validate_model_name(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("model ids must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_own_combination(self) -> LLMPurposeConfig:
+        """Reject fields that are meaningless for the declared provider.
+
+        The effective provider may still be inherited from the global block
+        or (for security) the review purpose; ``LLMConfig`` performs that
+        cross-block check once all blocks are available.
+        """
+        if self.provider is None:
+            return self
+        if self.provider != "openai":
+            if self.base_url is not None:
+                raise ValueError(
+                    f"provider={self.provider!r} cannot set base_url; only "
+                    "OpenAI-compatible purposes use an HTTP endpoint"
+                )
+            if self.api_key_env is not None:
+                raise ValueError(
+                    f"provider={self.provider!r} cannot set api_key_env; "
+                    "Bedrock uses the AWS credential chain and Codex CLI uses "
+                    "CODEX_HOME/auth.json"
+                )
+            if self.api_style == "responses":
+                raise ValueError(f"provider={self.provider!r} cannot use api_style='responses'")
+        if self.provider == "codex-cli" and self.fallback_model is not None:
+            raise ValueError(
+                "provider='codex-cli' cannot use fallback_model; Codex CLI has "
+                "no fallback-model switch"
+            )
+        if self.model is not None and not model_matches_provider(self.model, self.provider):
+            raise ValueError(
+                f"model {self.model!r} is not compatible with provider {self.provider!r}"
+            )
+        return self
+
+
+class LLMPurposesConfig(BaseModel):
+    """Per-purpose routing blocks. Omitted purposes keep legacy behaviour."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    indexing: LLMPurposeConfig | None = None
+    review: LLMPurposeConfig | None = None
+    security: LLMPurposeConfig | None = None
+
+
 class LLMConfig(BaseModel):
     model: str = "anthropic/claude-sonnet-4-6"
     fallback_model: str | None = None
@@ -49,6 +241,9 @@ class LLMConfig(BaseModel):
     # the security sweep is the highest-stakes pass and must not silently
     # downgrade to the indexing tier.
     security_model: str | None = None
+    # Optional per-purpose provider/connection overrides. Empty = legacy
+    # single-connection behaviour. Deployment-owned; stripped from repo overlays.
+    purposes: LLMPurposesConfig = Field(default_factory=LLMPurposesConfig)
     # Extended-thinking effort for reviews ("off"/"low"/"medium"/"high"/"xhigh"/"max").
     # `review_reasoning_effort` is the mira.yaml-level setting; unset means the
     # product default, "medium", which is what the published benchmark ran with,
@@ -101,16 +296,71 @@ class LLMConfig(BaseModel):
     @field_validator("base_url")
     @classmethod
     def _validate_base_url(cls, v: str) -> str:
-        parsed = urlparse(v)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            raise ValueError(f"llm.base_url must be an http(s) URL, got {v!r}")
-        if parsed.scheme == "http" and not _is_local_host(parsed.hostname):
-            raise ValueError(
-                f"llm.base_url {v!r} uses plain http to a public host — use https "
-                "(http is allowed only for localhost, private IPs, and dotless "
-                "hostnames like docker-compose services)"
-            )
-        return v
+        return _validate_base_url_value(v)
+
+    @model_validator(mode="after")
+    def _validate_purpose_combinations(self) -> LLMConfig:
+        """Validate cross-block combinations once the inherited fields exist.
+
+        A purpose may omit ``provider`` and inherit the global (or, for
+        security, review) provider. Checking the effective provider here
+        rejects e.g. a Codex purpose carrying an HTTP endpoint or a Responses
+        style, without ever falling back to a different provider.
+        """
+        global_provider = self.provider
+        review_purpose = self.purposes.review
+        for name in _PURPOSE_NAMES:
+            purpose = getattr(self.purposes, name)
+            if purpose is None:
+                continue
+            provider = purpose.provider
+            if provider is None and name == "security" and review_purpose is not None:
+                provider = review_purpose.provider
+            if provider is None:
+                provider = global_provider
+            try:
+                provider = normalize_purpose_provider(provider)
+            except ValueError as exc:
+                raise ValueError(f"llm.purposes.{name}: {exc}") from exc
+
+            if provider != "openai":
+                if purpose.base_url is not None:
+                    raise ValueError(
+                        f"llm.purposes.{name}.base_url is invalid with effective "
+                        f"provider {provider!r}; only OpenAI-compatible purposes "
+                        "use an HTTP endpoint"
+                    )
+                if purpose.api_key_env is not None:
+                    raise ValueError(
+                        f"llm.purposes.{name}.api_key_env is invalid with effective "
+                        f"provider {provider!r}"
+                    )
+                if purpose.api_style == "responses":
+                    raise ValueError(
+                        f"llm.purposes.{name}.api_style='responses' is invalid with "
+                        f"effective provider {provider!r}"
+                    )
+            if provider == "codex-cli" and purpose.fallback_model is not None:
+                raise ValueError(
+                    f"llm.purposes.{name}.fallback_model is invalid with effective "
+                    "provider 'codex-cli'; Codex CLI has no fallback-model switch"
+                )
+            if (
+                purpose.fallback_model is not None
+                and provider != "openai"
+                and not model_matches_provider(purpose.fallback_model, provider)
+            ):
+                raise ValueError(
+                    f"llm.purposes.{name}.fallback_model "
+                    f"{purpose.fallback_model!r} is not compatible with effective "
+                    f"provider {provider!r}"
+                )
+            if purpose.model is not None and not model_matches_provider(purpose.model, provider):
+                raise ValueError(
+                    f"llm.purposes.{name}.model {purpose.model!r} is not "
+                    f"compatible with effective provider {provider!r}"
+                )
+        return self
 
 
 class FilterConfig(BaseModel):
@@ -448,7 +698,20 @@ _global_defaults: dict[str, Any] = {}
 
 _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
     {
+        # Provider/endpoint/auth references are operator-owned. Letting a
+        # repository repoint base_url or choose an api_key_env can exfiltrate
+        # deployment credentials.
         "provider",
+        "base_url",
+        "api_key_env",
+        "api_style",
+        "region",
+        "aws_profile",
+        # Per-purpose routing and connection overrides are deployment-only in
+        # their entirety (a repo may still set the legacy per-purpose model
+        # fields, which are models rather than connections).
+        "purposes",
+        # Codex execution/auth settings.
         "codex_command",
         "codex_home",
         "codex_sandbox",
