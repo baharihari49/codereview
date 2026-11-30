@@ -643,6 +643,45 @@ class TestIsolation:
 
         assert resolved.purposes.review is None
 
+    def test_resolved_snapshot_is_not_resolved_again_from_legacy_fields(self):
+        """ISO-03: the second pass must not switch purpose → legacy model."""
+        config = LLMConfig(
+            review_model="legacy-review",
+            purposes={"review": {"model": "purpose-review"}},
+        )
+        snapshot = resolve_purpose(config, "review")
+
+        assert snapshot.model == "purpose-review"
+        # The legacy field is still on the snapshot; clearing ``purposes``
+        # alone would let a second pass pick it up.
+        assert snapshot.review_model == "legacy-review"
+
+        with pytest.raises(ConfigError, match="already a resolved snapshot for purpose 'review'"):
+            resolve_purpose(snapshot, "review")
+
+    def test_resolve_purposes_rejects_resolved_snapshot(self):
+        snapshot = resolve_purposes(LLMConfig(purposes={"review": {"model": "purpose"}}))["review"]
+
+        with pytest.raises(ConfigError, match="already a resolved snapshot for purpose 'review'"):
+            resolve_purposes(snapshot)
+
+    def test_empty_purposes_are_not_mistaken_for_a_snapshot(self):
+        config = LLMConfig(purposes={})
+
+        assert resolve_purpose(config, "review").model == config.model
+        assert set(resolve_purposes(config)) == {"indexing", "review", "security"}
+
+    def test_create_llm_accepts_legacy_config_and_resolved_snapshot(self):
+        from mira.llm import create_llm
+        from mira.llm.provider import LLMProvider
+
+        legacy = LLMConfig(model="base", review_model="legacy-review")
+        assert isinstance(create_llm(legacy), LLMProvider)
+
+        snapshot = resolve_purpose(legacy, "review")
+        assert snapshot.model == "legacy-review"
+        assert isinstance(create_llm(snapshot), LLMProvider)
+
     def test_create_llm_accepts_resolved_snapshots(self):
         from mira.llm import create_llm
         from mira.llm.codex_cli import CodexCLIProvider

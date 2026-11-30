@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from mira.exceptions import ConfigError
 
@@ -292,6 +292,10 @@ class LLMConfig(BaseModel):
     codex_home: str | None = None
     codex_sandbox: Literal["read-only"] = "read-only"
     codex_timeout_seconds: int = Field(default=900, gt=0)
+    # Set only by mira.llm.routing.resolve_purpose() on the detached snapshot.
+    # Private so YAML/overlays cannot forge it and serialization/dumping drops
+    # it: a snapshot is terminal only as the object the resolver returned.
+    _resolved_purpose: str | None = PrivateAttr(default=None)
 
     @field_validator("base_url")
     @classmethod

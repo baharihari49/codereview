@@ -34,8 +34,10 @@ Fallback safety
     otherwise inherit never inherits that connection's ``fallback_model``.
 
 The returned object is deep-copied; neither ``_global_defaults`` nor the
-caller's ``LLMConfig`` is mutated. ``purposes`` is cleared on the snapshot so
-it cannot be resolved twice.
+caller's ``LLMConfig`` is mutated. The snapshot is terminal: it is tagged
+with the purpose it resolved and both entry points reject it on a second
+call. ``purposes`` is cleared as well, but an empty block by itself does not
+identify a snapshot — a plain config may legitimately have no purpose overrides.
 """
 
 from __future__ import annotations
@@ -99,12 +101,31 @@ class _Connection:
     fallback_source: str
 
 
+def _reject_resolved_snapshot(llm: LLMConfig) -> None:
+    """Refuse a resolver output; only the original deployment config may route.
+
+    ``purposes`` is empty on a snapshot, which is also valid on a plain config,
+    so the purpose marker set by ``_build_config`` is the discriminator. Passing
+    a snapshot back in would otherwise pick up the legacy model fields it still
+    carries and silently change the already-resolved model.
+    """
+    resolved_purpose = llm._resolved_purpose
+    if resolved_purpose is not None:
+        raise ConfigError(
+            f"LLMConfig is already a resolved snapshot for purpose "
+            f"{resolved_purpose!r}; pass the original config with llm.purposes "
+            "to resolve_purpose()/resolve_purposes(), or pass the snapshot "
+            "directly to create_llm()"
+        )
+
+
 def resolve_purposes(
     llm: LLMConfig,
     *,
     overrides: DashboardOverrides | None = None,
 ) -> dict[Purpose, LLMConfig]:
     """Resolve all three purposes from one detached config snapshot."""
+    _reject_resolved_snapshot(llm)
     return {purpose: resolve_purpose(llm, purpose, overrides=overrides) for purpose in PURPOSES}
 
 
@@ -118,6 +139,7 @@ def resolve_purpose(
     if purpose not in PURPOSES:
         expected = ", ".join(PURPOSES)
         raise ConfigError(f"Unknown LLM purpose {purpose!r}; expected one of: {expected}")
+    _reject_resolved_snapshot(llm)
     dashboard = overrides or DashboardOverrides()
     # Security inherits the review purpose's connection/model by default.
     parent = (
@@ -446,5 +468,8 @@ def _build_config(
     resolved.reasoning_effort = _resolve_reasoning(llm, purpose, overrides)
     resolved.indexing_temperature = _resolve_indexing_temperature(llm, purpose, overrides)
     # A resolved snapshot is terminal: never resolve it through purposes again.
+    # The private marker survives model_copy (so derived snapshots stay
+    # terminal) but is absent from serialized data (so YAML cannot forge it).
     resolved.purposes = LLMPurposesConfig()
+    resolved._resolved_purpose = purpose
     return resolved
