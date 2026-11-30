@@ -2,7 +2,7 @@
 
 ## Status saat ini
 
-- **Tahap 1 lulus.** Konfigurasi dan resolver per purpose tersedia. FBK-02 lulus di commit `8211162`. ISO-03 lulus dengan perubahan lokal yang belum di-commit.
+- **Tahap 1 lulus.** Konfigurasi dan resolver per purpose tersedia. FBK-02 lulus di commit `8211162`. ISO-03 lulus di commit `623b27b`.
 - **Tahap 2 masih terbuka.** Saat diuji dengan model review legacy dan model review khusus, `llm_config_for()` masih memilih model legacy. Resolver baru memilih model review khusus. Lookup API key runtime masih bisa memakai env global sebagai fallback.
 
 ## Titik mulai
@@ -19,7 +19,7 @@
 |---|---|
 | `d18f969` | 92 lulus |
 | `8211162` | 94 lulus |
-| Workspace di atas `8211162` dengan perubahan lokal ISO-03 | 98 lulus |
+| `623b27b` dengan perbaikan ISO-03 | 98 lulus |
 
 ```bash
 uv run --locked --extra dev --extra serve pytest -q \
@@ -63,10 +63,10 @@ Gunakan YAML sementara untuk menguji loader, `LLMConfig` untuk input resolver, `
 
 ## Status regresi tahap 1
 
-| ID | Cara reproduksi | Aktual di `d18f969` | Aktual di workspace | Bukti |
+| ID | Cara reproduksi | Aktual di `d18f969` | Aktual setelah perbaikan | Bukti |
 |---|---|---|---|---|
 | FBK-02 | Isi fallback global dan fallback review yang berbeda. Pertahankan provider dan URL global, lalu resolve review dan security tanpa blok security. | **FAIL**. Review memakai `review-fallback` dan security memakai `global-fallback`. | **PASS** sejak `8211162`. Keduanya memakai `review-fallback`. | `test_security_inherits_review_fallback_on_shared_global_connection` |
-| ISO-03 | Isi `llm.review_model=legacy-review` dan `purposes.review.model=purpose-review`, lalu panggil resolver lagi pada snapshot review. | **FAIL**. Pemanggilan kedua mengubah model dari `purpose-review` ke `legacy-review`. | **PASS** dengan perubahan lokal. `resolve_purpose()` dan `resolve_purposes()` menolak snapshot dengan `ConfigError`. | `test_resolved_snapshot_is_not_resolved_again_from_legacy_fields`, `test_resolve_purposes_rejects_resolved_snapshot` |
+| ISO-03 | Isi `llm.review_model=legacy-review` dan `purposes.review.model=purpose-review`, lalu panggil resolver lagi pada snapshot review. | **FAIL**. Pemanggilan kedua mengubah model dari `purpose-review` ke `legacy-review`. | **PASS** sejak `623b27b`. `resolve_purpose()` dan `resolve_purposes()` menolak snapshot dengan `ConfigError`. | `test_resolved_snapshot_is_not_resolved_again_from_legacy_fields`, `test_resolve_purposes_rejects_resolved_snapshot` |
 
 Snapshot yang dikembalikan resolver siap dipakai oleh `create_llm()`. Penanda snapshot ikut terbawa saat `model_copy()` dan tidak disertakan saat snapshot diserialisasi.
 
@@ -74,8 +74,7 @@ Snapshot yang dikembalikan resolver siap dipakai oleh `create_llm()`. Penanda sn
 
 - Hubungkan [`llm_config_for()`](src/mira/dashboard/models_config.py) dan caller ke resolver per purpose. Verifikasi pemilihan model dan koneksi melalui alur aplikasi.
 - Isolasi [lookup API key runtime](src/mira/llm/base.py). Verifikasi bahwa endpoint hasil routing memakai referensi key yang sesuai.
-- Jika bekerja dari worktree lain, sertakan perubahan lokal ISO-03. Perbaikannya belum masuk commit.
 
 ## Pesan siap kirim ke agen penerus
 
-> Lanjutkan per-purpose LLM routing dari branch `feat/llm-routing-config`. Suite tahap 1 lulus 94 tes di `8211162` dan 98 tes dengan perubahan lokal ISO-03. Bawa perubahan lokal itu beserta `LLM_ROUTING_QA_HANDOVER.md` bila berpindah worktree. Lanjutkan wiring resolver ke alur aplikasi dan isolasi lookup API key runtime, lalu verifikasi melalui entry point aplikasi.
+> Lanjutkan per-purpose LLM routing dari branch `feat/llm-routing-config`. Suite tahap 1 lulus 94 tes di `8211162` dan 98 tes di `623b27b`, yang mencakup perbaikan ISO-03. Lanjutkan wiring resolver ke alur aplikasi dan isolasi lookup API key runtime, lalu verifikasi melalui entry point aplikasi.
