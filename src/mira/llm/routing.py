@@ -149,15 +149,30 @@ def resolve_purpose(
     )
     connection = _resolve_connection(llm, purpose, dashboard, parent=parent)
     model, model_source = _resolve_model(llm, purpose, dashboard, connection.provider)
+    resolved = _build_config(llm, purpose, dashboard, connection, model)
     logger.info(
-        "%s model: %s (source: %s; provider: %s, endpoint: %s)",
+        "%s model: %s (source: %s, provider: %s from %s, endpoint: %s, "
+        "api_key_env: %r from %s, api_style: %s from %s, fallback_model: %r from %s)",
         purpose.capitalize(),
-        model,
+        resolved.model,
         model_source,
-        connection.provider,
-        connection.base_url,
+        resolved.provider,
+        connection.provider_source,
+        resolved.base_url,
+        resolved.api_key_env,
+        connection.key_source
+        if resolved.api_key_env == connection.api_key_env
+        else "provider rules",
+        resolved.api_style,
+        connection.style_source if resolved.api_style == connection.api_style else "provider rules",
+        resolved.fallback_model,
+        (
+            connection.fallback_source
+            if resolved.fallback_model == connection.fallback_model
+            else "provider rules"
+        ),
     )
-    return _build_config(llm, purpose, dashboard, connection, model)
+    return resolved
 
 
 # ── Model resolution ────────────────────────────────────────────────
@@ -170,11 +185,10 @@ def _model_candidates(
 ) -> list[tuple[str | None, str, bool]]:
     """Return ``(model, source, purpose_explicit)`` in precedence order.
 
-    ``purpose_explicit`` marks values from ``llm.purposes``; an incompatible
-    explicit value is a configuration error rather than something to skip.
-    Dashboard and legacy values are skipped with a warning when they cannot
-    run on the purpose's provider (e.g. a stale DeepSeek model after moving
-    review to Codex).
+    ``purpose_explicit`` marks a model configured on the purpose being
+    resolved. Incompatible explicit models raise a configuration error.
+    Inherited, dashboard, and legacy candidates that cannot run on the
+    purpose's provider are skipped with a warning.
     """
     review = llm.purposes.review
     security = llm.purposes.security
@@ -202,7 +216,7 @@ def _model_candidates(
         (security.model if security else None, "llm.purposes.security.model", True),
         (llm.security_model, "llm.security_model", False),
         (overrides.review_model, "dashboard review_model", False),
-        (review.model if review else None, "llm.purposes.review.model", True),
+        (review.model if review else None, "llm.purposes.review.model", False),
         (llm.review_model, "llm.review_model", False),
         (llm.model, "llm.model", False),
     ]

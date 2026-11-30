@@ -538,7 +538,30 @@ class TestStaleDashboardModels:
 
 
 class TestMixedProviderRouting:
-    def test_openai_compatible_and_codex_stages_are_independent(self):
+    @pytest.mark.parametrize(
+        "review",
+        [
+            {"model": "deepseek/deepseek-v4.1-flash", "base_url": DEEPSEEK_URL},
+            {"provider": "codex-cli", "model": "gpt-5.2-codex"},
+        ],
+    )
+    def test_security_skips_inherited_review_model_for_different_provider(self, review, caplog):
+        bedrock_model = "us.anthropic.claude-sonnet-4-6-v1:0"
+        config = LLMConfig(
+            model=bedrock_model,
+            purposes={"review": review, "security": {"provider": "bedrock"}},
+        )
+
+        with caplog.at_level(logging.WARNING):
+            resolved = resolve_purposes(config)
+
+        assert resolved["review"].model == review["model"]
+        assert resolved["security"].provider == "bedrock"
+        assert resolved["security"].model == bedrock_model
+        assert "Ignoring llm.purposes.review.model" in caplog.text
+        assert "incompatible with provider bedrock" in caplog.text
+
+    def test_openai_compatible_and_codex_stages_are_independent(self, caplog):
         config = LLMConfig(
             model="deepseek/deepseek-v4.1-flash",
             purposes={
@@ -553,7 +576,8 @@ class TestMixedProviderRouting:
                 "security": {"provider": "codex-cli", "model": "gpt-5.2-codex"},
             },
         )
-        resolved = resolve_purposes(config)
+        with caplog.at_level(logging.INFO, logger="mira.llm.routing"):
+            resolved = resolve_purposes(config, overrides=DashboardOverrides(api_style="responses"))
 
         assert resolved["indexing"].provider == "openai"
         assert resolved["indexing"].base_url == DEEPSEEK_URL
@@ -562,6 +586,11 @@ class TestMixedProviderRouting:
         assert resolved["review"].model == "gpt-5.2-codex"
         assert resolved["security"].provider == "codex-cli"
         assert resolved["security"].model == "gpt-5.2-codex"
+        assert "api_key_env: 'DEEPSEEK_API_KEY' from provider profile" in caplog.text
+        assert (
+            "api_key_env: '' from provider rules, api_style: chat from provider rules"
+            in caplog.text
+        )
 
 
 class TestInvalidInput:
