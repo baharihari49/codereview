@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from mira.llm.base import LLMProviderProtocol
 
 from mira.analysis.severity import classify_severity
-from mira.config import MiraConfig
+from mira.config import LLMConfig, MiraConfig
 from mira.core.chunker import chunk_files
 from mira.core.context import expand_context
 from mira.core.diff_parser import parse_diff
@@ -587,6 +587,38 @@ def filter_blast_radius_for_visibility(
     return [d for d in dependents if dependent_private(d["repo"]) is False]
 
 
+def _purpose_llm_or_fallback(
+    config: MiraConfig,
+    purpose: str,
+    fallback: LLMProviderProtocol,
+) -> LLMProviderProtocol:
+    """Resolve a default purpose provider without cloning the review provider.
+
+    Callers such as the webhook/CLI entry points already pass all three routed
+    providers. This guard keeps direct embeddings safe: when review is a routed
+    snapshot (or the deployment has purpose blocks), build the requested tier
+    from the resolver. A generation failure is raised, not hidden behind the
+    review provider. Duck-typed/test providers without an LLMConfig keep the
+    historical fallback.
+    """
+    fallback_config = getattr(fallback, "config", None)
+    if not isinstance(fallback_config, LLMConfig):
+        return fallback
+    if getattr(fallback_config, "_resolved_purpose", None) == purpose:
+        return fallback
+    has_purpose_blocks = any(
+        getattr(config.llm.purposes, name, None) is not None
+        for name in ("indexing", "review", "security")
+    )
+    if getattr(fallback_config, "_resolved_purpose", None) is None and not has_purpose_blocks:
+        return fallback
+
+    from mira.dashboard.models_config import llm_config_for
+    from mira.llm import create_llm
+
+    return create_llm(llm_config_for(purpose, config.llm))
+
+
 class ReviewEngine:
     """Orchestrates the full PR review pipeline."""
 
@@ -602,8 +634,8 @@ class ReviewEngine:
     ) -> None:
         self.config = config
         self.llm = llm
-        self.indexing_llm = indexing_llm or llm
-        self.security_llm = security_llm or llm
+        self.indexing_llm = indexing_llm or _purpose_llm_or_fallback(config, "indexing", llm)
+        self.security_llm = security_llm or _purpose_llm_or_fallback(config, "security", llm)
         self.provider = provider
         self.bot_name = bot_name
         self.dry_run = dry_run

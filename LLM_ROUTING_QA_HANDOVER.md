@@ -3,7 +3,7 @@
 ## Status saat ini
 
 - **Tahap 1 lulus.** Konfigurasi dan resolver per purpose tersedia. FBK-02 lulus di commit `8211162`. ISO-03 lulus di commit `623b27b`.
-- **Tahap 2 masih terbuka.** Saat diuji dengan model review legacy dan model review khusus, `llm_config_for()` masih memilih model legacy. Resolver baru memilih model review khusus. Lookup API key runtime masih bisa memakai env global sebagai fallback.
+- **Tahap 2 selesai di branch runtime.** `llm_config_for()` sekarang memakai resolver, lookup API key runtime diisolasi, dan seluruh jalur review/security/indexing/helper memakai snapshot purpose. Lihat [LLM_ROUTING_RUNTIME_HANDOVER.md](LLM_ROUTING_RUNTIME_HANDOVER.md) untuk pemetaan dan bukti uji.
 
 ## Titik mulai
 
@@ -70,11 +70,13 @@ Gunakan YAML sementara untuk menguji loader, `LLMConfig` untuk input resolver, `
 
 Snapshot yang dikembalikan resolver siap dipakai oleh `create_llm()`. Penanda snapshot ikut terbawa saat `model_copy()` dan tidak disertakan saat snapshot diserialisasi.
 
-## Pekerjaan tahap 2
+## Pekerjaan tahap 2 (selesai)
 
-- Hubungkan [`llm_config_for()`](src/mira/dashboard/models_config.py) dan caller ke resolver per purpose. Verifikasi pemilihan model dan koneksi melalui alur aplikasi.
-- Isolasi [lookup API key runtime](src/mira/llm/base.py). Verifikasi bahwa endpoint hasil routing memakai referensi key yang sesuai.
+- [`llm_config_for()`](src/mira/dashboard/models_config.py) dan seluruh caller review/security/indexing/helper memakai resolver per purpose.
+- [Lookup API key runtime](src/mira/llm/base.py) mengisolasi snapshot purpose; tidak ada fallback ke key provider lain.
+- Pemetaan lengkap, batas kerja, dan bukti uji ada di [LLM_ROUTING_RUNTIME_HANDOVER.md](LLM_ROUTING_RUNTIME_HANDOVER.md).
+- Matriks kasus uji, perintah regresi, dan cakupan yang masih perlu diuji ada di [LLM_ROUTING_RUNTIME_QA_SCENARIOS.md](LLM_ROUTING_RUNTIME_QA_SCENARIOS.md).
 
 ## Pesan siap kirim ke agen penerus
 
-> Lanjutkan per-purpose LLM routing dari branch `feat/llm-routing-config`. Suite tahap 1 lulus 94 tes di `8211162` dan 98 tes di `623b27b`, yang mencakup perbaikan ISO-03. Lanjutkan wiring resolver ke alur aplikasi dan isolasi lookup API key runtime, lalu verifikasi melalui entry point aplikasi.
+> Tahap 1 dan 2 per-purpose LLM routing selesai. Lanjutkan dari branch runtime: verifikasi build/push image final, pin Codex yang sudah terpasang, dan smoke test container pada tahap 5. Jangan menambah API persistence atau UI baru di luar lingkup tersebut.

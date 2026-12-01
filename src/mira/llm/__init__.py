@@ -9,24 +9,30 @@ from mira.llm.base import LLMProviderProtocol
 def create_llm(config: LLMConfig) -> LLMProviderProtocol:
     """Create the appropriate LLM provider based on config.provider.
 
+    Each provider gets its own deep-copied configuration snapshot. Callers may
+    reuse or mutate the config they passed without changing a provider that is
+    already serving a job.
+
     Returns an instance satisfying LLMProviderProtocol.
     """
-    if config.provider == "bedrock":
+    provider_config = config.model_copy(deep=True)
+
+    if provider_config.provider == "bedrock":
         from mira.llm.bedrock import BedrockProvider
 
-        return BedrockProvider(config)
+        return BedrockProvider(provider_config)
 
-    if config.provider in {"codex-cli", "codex_cli", "codex"}:
+    if provider_config.provider in {"codex-cli", "codex_cli", "codex"}:
         from mira.llm.codex_cli import CodexCLIProvider
 
-        return CodexCLIProvider(config)
+        return CodexCLIProvider(provider_config)
 
-    if config.api_style == "responses":
+    if provider_config.api_style == "responses":
         from mira.llm.responses import ResponsesProvider
 
-        return ResponsesProvider(config)
+        return ResponsesProvider(provider_config)
 
     # Default: OpenAI-compatible endpoint (OpenRouter, vLLM, Ollama, etc.)
     from mira.llm.provider import LLMProvider
 
-    return LLMProvider(config)
+    return LLMProvider(provider_config)

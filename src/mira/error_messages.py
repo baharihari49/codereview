@@ -105,9 +105,20 @@ LLM_ERROR_MESSAGES: dict[str, ErrorMessage] = {
         safe="Bedrock model returned neither tool call nor content",
     ),
     # Codex CLI provider errors
+    "codex_home_missing": ErrorMessage(
+        full=(
+            "Codex auth is not configured. Set llm.codex_home (or CODEX_HOME) "
+            "to the directory written by `codex login`."
+        ),
+        safe="Codex auth is not configured",
+    ),
     "codex_auth_file_missing": ErrorMessage(
         full="Codex auth file not found: {path}",
         safe="Codex auth file not found",
+    ),
+    "codex_auth_failed": ErrorMessage(
+        full="Codex CLI authentication failed (exit {exit_code}): {detail}",
+        safe="Codex CLI authentication failed — run `codex login`",
     ),
     "codex_command_not_found": ErrorMessage(
         full="Codex CLI command not found: {command!r}. Install @openai/codex or set llm.codex_command.",

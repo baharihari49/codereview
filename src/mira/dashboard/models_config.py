@@ -14,6 +14,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from mira.config import IndexingTemperature, LLMConfig
 from mira.llm import registry
+from mira.llm.routing import DashboardOverrides, resolve_purpose
 
 logger = logging.getLogger(__name__)
 _INDEXING_TEMPERATURE: TypeAdapter[IndexingTemperature] = TypeAdapter(IndexingTemperature)
@@ -163,65 +164,68 @@ def get_review_thinking_mode(config: LLMConfig, db_value: str | None = None) -> 
     return resolved
 
 
-def llm_config_for(purpose: str, base: LLMConfig, *, use_dashboard: bool = True) -> LLMConfig:
-    """Return an LLMConfig with the appropriate model set for the given purpose.
+def _dashboard_overrides() -> DashboardOverrides | None:
+    """Read the legacy dashboard model controls once, defensively.
 
-    Reads the DB setting first (via _app_db), falls back to config fields.
-    Logs the effective model and where it came from, so a dashboard override
-    shadowing mira.yaml is visible instead of silent (issue #124).
+    The resolver owns precedence; this function only translates the stored
+    settings into its detached input. A missing/broken DB falls back to
+    deployment config, exactly like the old ``llm_config_for``.
     """
-    db_model: str | None = None
-    db_thinking: str | None = None
-    db_review: str | None = None
-    db_style: str | None = None
-    db_temperature: str | None = None
-    if use_dashboard:
-        try:
-            from mira.dashboard.api import _app_db
+    try:
+        from mira.dashboard.api import _app_db
 
-            if _app_db is not None:
-                if purpose == "indexing":
-                    db_model = _app_db.get_setting("indexing_model")
-                    db_temperature = _app_db.get_setting("indexing_temperature")
-                elif purpose == "review":
-                    db_model = _app_db.get_setting("review_model")
-                    db_thinking = _app_db.get_setting("review_thinking_mode")
-                elif purpose == "security":
-                    db_model = _app_db.get_setting("security_model")
-                    db_thinking = _app_db.get_setting("review_thinking_mode")
-                    db_review = _app_db.get_setting("review_model")
-                db_style = _app_db.get_setting("api_style")
-        except Exception:
-            pass  # DB not available — resolve from config fields alone
+        if _app_db is None:
+            return None
+        return DashboardOverrides(
+            indexing_model=_app_db.get_setting("indexing_model") or None,
+            review_model=_app_db.get_setting("review_model") or None,
+            security_model=_app_db.get_setting("security_model") or None,
+            review_thinking_mode=_app_db.get_setting("review_thinking_mode") or None,
+            api_style=_app_db.get_setting("api_style") or None,
+            indexing_temperature=_app_db.get_setting("indexing_temperature") or None,
+        )
+    except Exception as exc:  # DB not available / not initialized
+        logger.debug("llm_config_for: dashboard settings unavailable (%s)", exc)
+        return None
 
-    # Thinking mode only applies to reviews; other purposes leave it off.
-    thinking_mode: str | None = None
-    resolved_style = resolve_api_style(base, db_style)
+
+def llm_config_for(purpose: str, base: LLMConfig, *, use_dashboard: bool = True) -> LLMConfig:
+    """Resolve a detached LLMConfig snapshot for one purpose.
+
+    This is the runtime entry point for every review, security, indexing and
+    helper pass. The pure resolver in :mod:`mira.llm.routing` owns provider,
+    endpoint, key reference, API style, model and reasoning precedence; the
+    dashboard settings are passed in as legacy overrides. The returned object
+    is deep-copied and tagged as terminal, so a job keeps the configuration it
+    started with even if settings change while it runs.
+    """
+    if not isinstance(base, LLMConfig):
+        # Compatibility for embedding/tests that pass a duck-typed config.
+        return base.model_copy(update={"reasoning_effort": None})
+
+    if purpose not in {"indexing", "review", "security"}:
+        # Preserve the old non-routing behaviour for callers that only want a
+        # global config copy (not a real review/indexing/security purpose).
+        db_style: str | None = None
+        if use_dashboard:
+            overrides = _dashboard_overrides()
+            db_style = overrides.api_style if overrides else None
+        return base.model_copy(
+            update={"reasoning_effort": None, "api_style": resolve_api_style(base, db_style)}
+        )
+
+    overrides = _dashboard_overrides() if use_dashboard else None
+    resolved = resolve_purpose(base, purpose, overrides=overrides)  # type: ignore[arg-type]
+
+    # Keep the issue-#124 log line: an admin override shadowing mira.yaml must
+    # be visible in the server log, not just in the resolver's detailed trace.
+    db_model = getattr(overrides, f"{purpose}_model", None) if overrides else None
     if purpose == "indexing":
-        resolved = get_indexing_model(base, db_model)
         config_model = base.indexing_model
     elif purpose == "security":
-        resolved = get_security_model(base, db_model, db_review)
         config_model = base.security_model or base.review_model
-        thinking_mode = get_review_thinking_mode(base, db_thinking)
-    elif purpose == "review":
-        resolved = get_review_model(base, db_model)
-        config_model = base.review_model
-        thinking_mode = get_review_thinking_mode(base, db_thinking)
     else:
-        return base.model_copy(update={"reasoning_effort": None, "api_style": resolved_style})
-
+        config_model = base.review_model
     source = "dashboard setting" if db_model else ("mira.yaml" if config_model else "default")
-    logger.info("%s model: %s (source: %s)", purpose.capitalize(), resolved, source)
-    return base.model_copy(
-        update={
-            "model": resolved,
-            "reasoning_effort": thinking_mode,
-            "api_style": resolved_style,
-            "indexing_temperature": (
-                resolve_indexing_temperature(base, db_temperature)[0]
-                if purpose == "indexing"
-                else base.indexing_temperature
-            ),
-        }
-    )
+    logger.info("%s model: %s (source: %s)", purpose.capitalize(), resolved.model, source)
+    return resolved

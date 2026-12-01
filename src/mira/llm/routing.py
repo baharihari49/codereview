@@ -5,8 +5,10 @@ schema. This module is the pure resolver for that schema: given one validated
 ``LLMConfig`` (and optional dashboard values), it returns a detached
 ``LLMConfig`` snapshot for ``indexing``, ``review`` or ``security``.
 
-The resolver is intentionally not wired into ``llm_config_for`` or any caller
-yet. Its contract mirrors the parent's agreed precedence:
+The resolver is the single source of truth for runtime routing: every caller
+builds a provider through ``dashboard.models_config.llm_config_for()`` (review,
+security, indexing, and their helper/fallback/critic/summary/walkthrough
+passes). Its contract mirrors the parent's agreed precedence:
 
 Model
     indexing:  DB indexing_model → purposes.indexing.model →
@@ -26,8 +28,9 @@ Key safety
     When a purpose changes ``base_url``, it never inherits the global
     ``api_key_env``. The key reference comes from the explicit purpose value
     or from the built-in provider profile for that endpoint; an unknown
-    endpoint must state ``api_key_env: ""`` for no auth. Runtime key fallback
-    in ``mira.llm.base._get_api_key`` is stage 2 work, not this module.
+    endpoint must state ``api_key_env: ""`` for no auth. At runtime,
+    ``mira.llm.base._get_api_key`` treats this snapshot as terminal and reads
+    only that named env var — never another provider's key.
 
 Fallback safety
     A purpose whose provider/endpoint differs from the connection it would

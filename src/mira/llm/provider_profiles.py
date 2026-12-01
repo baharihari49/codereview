@@ -13,6 +13,7 @@ Operators can extend or override the bundled list at runtime by pointing
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -80,14 +81,14 @@ def _load() -> dict[str, dict]:
 
 
 def all_profiles() -> dict[str, dict]:
-    """Return the full registry as ``{name: profile}``."""
-    return _load()
+    """Return a detached copy of the full registry as ``{name: profile}``."""
+    return copy.deepcopy(_load())
 
 
 def get(name: str) -> dict | None:
-    """Return the profile named ``name``, or None."""
+    """Return a detached copy of the profile named ``name``, or None."""
     profile = _load().get(name)
-    return {**profile, "name": name} if profile else None
+    return copy.deepcopy({**profile, "name": name}) if profile else None
 
 
 def _norm(url: str) -> str:
@@ -103,5 +104,7 @@ def resolve(base_url: str) -> dict:
     target = _norm(base_url)
     for name, profile in _load().items():
         if _norm(profile.get("base_url", "")) == target:
-            return {**DEFAULT_PROFILE, **profile, "name": name}
-    return dict(DEFAULT_PROFILE)
+            # Deep-copy nested payloads: each provider instance owns its own
+            # header/reasoning maps and cannot mutate another instance's copy.
+            return copy.deepcopy({**DEFAULT_PROFILE, **profile, "name": name})
+    return copy.deepcopy(DEFAULT_PROFILE)

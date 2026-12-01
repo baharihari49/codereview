@@ -80,22 +80,27 @@ class LLMProviderProtocol(Protocol):
 def _get_api_key(config: LLMConfig, profile: dict | None = None) -> str:
     """Resolve the API key for the configured endpoint.
 
-    Reads `config.api_key_env` first, then the matched provider profile's
-    `api_key_env`, then the legacy `OPENROUTER_API_KEY` / `OPENAI_API_KEY`
-    lookup for backward compatibility. If `api_key_env` is explicitly "" the
-    empty string is returned without error — useful for local endpoints
-    (Ollama, llama.cpp server) that don't require auth.
+    A routed purpose snapshot is strict: it reads only the env var named by
+    ``config.api_key_env``. A missing key raises immediately and is never
+    satisfied by another provider's key (or the legacy OpenRouter/OpenAI
+    fallback), so a DeepSeek purpose cannot silently spend OpenRouter credit.
+
+    Raw, un-routed configs keep the historical profile/``OPENROUTER_API_KEY``/
+    ``OPENAI_API_KEY`` fallback for callers that construct an LLMConfig by hand.
+    If ``api_key_env`` is explicitly "" the empty string is returned without
+    error — useful for local endpoints (Ollama, llama.cpp server) with no auth.
     """
     if config.api_key_env == "":
         return ""
     key = os.environ.get(config.api_key_env, "")
-    if not key and profile and profile.get("api_key_env"):
-        key = os.environ.get(profile["api_key_env"], "")
+    if not key and getattr(config, "_resolved_purpose", None) is None:
+        if profile and profile.get("api_key_env"):
+            key = os.environ.get(profile["api_key_env"], "")
+        if not key:
+            # Back-compat with pre-`api_key_env` setups.
+            key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
     if not key:
-        # Back-compat with pre-`api_key_env` setups.
-        key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
-    if not key:
-        raise LLMError("no_api_key", api_key_env=config.api_key_env)
+        raise NonRetriableLLMError("no_api_key", api_key_env=config.api_key_env)
     return key
 
 
