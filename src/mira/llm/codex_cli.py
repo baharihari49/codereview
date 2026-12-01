@@ -89,13 +89,10 @@ class CodexCLIProvider:
         destination.mkdir(parents=True, mode=0o700)
         source_home = self.config.codex_home or os.environ.get("CODEX_HOME")
         if not source_home:
-            # Keep the invocation working for environments where Codex manages
-            # its own default auth; a real login failure is classified below.
-            logger.warning(
-                "Codex auth home is not configured (llm.codex_home / CODEX_HOME); "
-                "the CLI will run with an empty ephemeral CODEX_HOME"
-            )
-            return str(destination)
+            # The child gets an isolated HOME/CODEX_HOME, so an unset source
+            # can never authenticate. Fail before spawning instead of turning a
+            # missing volume/env typo into a slow, unclear CLI failure.
+            raise NonRetriableLLMError("codex_home_missing")
         source_auth = Path(source_home).expanduser() / "auth.json"
         if not source_auth.is_file():
             raise NonRetriableLLMError("codex_auth_file_missing", path=str(source_auth))

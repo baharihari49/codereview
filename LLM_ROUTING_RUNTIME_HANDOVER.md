@@ -49,7 +49,7 @@ Aturan helper:
 - Untuk snapshot hasil routing, `_get_api_key()` hanya membaca env var yang disebut `api_key_env`. Key provider lain (termasuk fallback legacy `OPENROUTER_API_KEY`/`OPENAI_API_KEY`) tidak dipakai.
 - Key yang hilang menghasilkan `no_api_key` sebagai `NonRetriableLLMError`: tidak di-retry dan tidak memicu fallback model.
 - Error 4xx provider tetap non-retriable. Retry transient (timeout/network/5xx) tetap memakai koneksi dan model yang sama.
-- `codex_command_not_found`, `codex_auth_file_missing`, dan kegagalan login Codex tidak di-retry serta tidak beralih ke provider HTTP.
+- `codex_home_missing` (tidak ada `llm.codex_home`/`CODEX_HOME`), `codex_command_not_found`, `codex_auth_file_missing`, dan kegagalan login Codex tidak di-retry serta tidak beralih ke provider HTTP. Provider gagal sebelum subprocess dijalankan, bukan menjalankan Codex dengan auth home kosong.
 - Model purpose yang eksplisit tapi tidak kompatibel ditolak schema/resolver dengan pesan yang menyebut field dan provider. Model dashboard yang basi untuk provider baru dilewati dengan warning; bila tidak ada kandidat kompatibel, resolver gagal jelas.
 
 ## Reasoning per provider

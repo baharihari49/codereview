@@ -571,8 +571,17 @@ class TestCodexSubprocessContract:
         assert exc.value.code == "codex_auth_file_missing"
 
     @pytest.mark.asyncio
-    async def test_missing_cli_is_non_retriable(self, monkeypatch):
-        provider = CodexCLIProvider(LLMConfig(provider="codex-cli", codex_command="/no/such/codex"))
+    async def test_missing_cli_is_non_retriable(self, tmp_path, monkeypatch):
+        source = tmp_path / "codex-home"
+        source.mkdir()
+        (source / "auth.json").write_text("{}")
+        provider = CodexCLIProvider(
+            LLMConfig(
+                provider="codex-cli",
+                codex_command="/no/such/codex",
+                codex_home=str(source),
+            )
+        )
         spawn = AsyncMock(side_effect=FileNotFoundError)
         monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
 
