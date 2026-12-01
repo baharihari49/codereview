@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from mira.analysis.severity import mentions_security
-from mira.config import load_config
+from mira.config import LLMConfig, load_config
 from mira.dashboard.models_config import llm_config_for
 from mira.exceptions import ResponseParseError, StructuredOutputError
 from mira.llm import create_llm
@@ -503,20 +503,64 @@ async def agentic_review_loop(
     )
 
 
-def _indexing_llm(fallback: LLMProviderProtocol) -> LLMProviderProtocol:
-    """Build an indexing-tier provider, falling back to ``fallback`` on error."""
-    try:
-        return create_llm(llm_config_for("indexing", load_config().llm))
-    except Exception:
+def _provider_config(provider: object) -> LLMConfig | None:
+    config = getattr(provider, "config", None)
+    return config if isinstance(config, LLMConfig) else None
+
+
+def _same_llm_route(first: object, second: object) -> bool | None:
+    """Whether two providers share the exact same account/endpoint route.
+
+    ``None`` means at least one is a duck-typed test/embedding provider without
+    an LLMConfig; callers keep the historical fallback for that case. Real
+    routed providers compare the connection identity, never just the model.
+    """
+    first_config = _provider_config(first)
+    second_config = _provider_config(second)
+    if first_config is None or second_config is None:
+        return None
+    return (
+        first_config.provider,
+        first_config.base_url.rstrip("/"),
+        first_config.api_key_env,
+        first_config.api_style,
+    ) == (
+        second_config.provider,
+        second_config.base_url.rstrip("/"),
+        second_config.api_key_env,
+        second_config.api_style,
+    )
+
+
+def _purpose_llm(purpose: str, fallback: LLMProviderProtocol) -> LLMProviderProtocol:
+    """Build one purpose provider from the deployment routing.
+
+    A provider already resolved for the same purpose is reused. Otherwise this
+    never clones the fallback provider's config/model: resolution failure is
+    logged and raised, so a review provider cannot silently become the critic
+    or summarizer on a different model/account.
+    """
+    fallback_config = _provider_config(fallback)
+    if (
+        fallback_config is not None
+        and getattr(fallback_config, "_resolved_purpose", None) == purpose
+    ):
         return fallback
+    try:
+        return create_llm(llm_config_for(purpose, load_config().llm))
+    except Exception as exc:
+        logger.error("Cannot build %s-tier LLM: %s", purpose, exc)
+        raise
+
+
+def _indexing_llm(fallback: LLMProviderProtocol) -> LLMProviderProtocol:
+    """Build the indexing-tier provider; never clone the review provider."""
+    return _purpose_llm("indexing", fallback)
 
 
 def _security_llm(fallback: LLMProviderProtocol) -> LLMProviderProtocol:
-    """Build a security-tier provider, falling back to ``fallback`` on error."""
-    try:
-        return create_llm(llm_config_for("security", load_config().llm))
-    except Exception:
-        return fallback
+    """Build the security-tier provider; never clone the review provider."""
+    return _purpose_llm("security", fallback)
 
 
 @dataclass
@@ -676,8 +720,11 @@ async def _security_scan_once(
                 force_tool="submit_review",
             )
     except Exception as exc:
-        # Retry on the main LLM rather than drop the security pass entirely.
-        if sec_llm is not fallback_llm:
+        # Retry on the main LLM only when it is the same connection/account.
+        # A separately routed security purpose must fail loudly instead of
+        # silently spending the review account (or switching providers).
+        same_route = _same_llm_route(sec_llm, fallback_llm)
+        if sec_llm is not fallback_llm and same_route is not False:
             logger.warning(
                 "Security pass on security tier failed (%s); retrying on review LLM",
                 exc,
@@ -700,7 +747,12 @@ async def _security_scan_once(
                     )
                 )
         else:
-            logger.warning("Security review pass failed: %s", exc)
+            logger.warning(
+                "Security review pass failed on its own route (%s); not retrying "
+                "on another provider/account: %s",
+                getattr(_provider_config(sec_llm), "_resolved_purpose", "security"),
+                exc,
+            )
             return _SecurityScanOutcome(
                 failure=_chunk_failure(
                     files,
@@ -792,8 +844,11 @@ async def dependency_review_pass(
             force_tool="submit_review",
         )
     except Exception as exc:
-        # Retry on the main LLM rather than drop the pass entirely.
-        if dep_llm is not llm:
+        # Retry on the review LLM only when both names point at the same
+        # connection/account. A separately routed indexing tier fails on its
+        # own route rather than silently moving the pass to another provider.
+        same_route = _same_llm_route(dep_llm, llm)
+        if dep_llm is not llm and same_route is not False:
             logger.warning(
                 "Dependency pass on indexing tier failed (%s); retrying on review LLM",
                 exc,
@@ -817,7 +872,12 @@ async def dependency_review_pass(
                     ]
                 )
         else:
-            logger.warning("Dependency review pass failed: %s", exc)
+            logger.warning(
+                "Dependency review pass failed on its own route (%s); not "
+                "retrying on another provider/account: %s",
+                getattr(_provider_config(dep_llm), "_resolved_purpose", "indexing"),
+                exc,
+            )
             return PassResult(
                 failures=[
                     _chunk_failure(

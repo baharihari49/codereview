@@ -19,10 +19,10 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from mira.config import LLMConfig
-from mira.exceptions import LLMError
+from mira.exceptions import LLMError, NonRetriableLLMError
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,11 @@ _SAFE_ENV_KEYS = frozenset(
         "PATHEXT",
     }
 )
+
+
+def _retry_codex_error(exception: BaseException) -> bool:
+    """Retry only transient CLI failures, never auth/config mistakes."""
+    return isinstance(exception, LLMError) and not isinstance(exception, NonRetriableLLMError)
 
 
 class CodexCLIProvider:
@@ -83,13 +88,17 @@ class CodexCLIProvider:
         destination = Path(invocation_root) / "codex-home"
         destination.mkdir(parents=True, mode=0o700)
         source_home = self.config.codex_home or os.environ.get("CODEX_HOME")
-        if source_home:
-            source_auth = Path(source_home).expanduser() / "auth.json"
-            if not source_auth.is_file():
-                raise LLMError("codex_auth_file_missing", path=str(source_auth))
-            destination_auth = destination / "auth.json"
-            destination_auth.write_bytes(source_auth.read_bytes())
-            destination_auth.chmod(0o600)
+        if not source_home:
+            # The child gets an isolated HOME/CODEX_HOME, so an unset source
+            # can never authenticate. Fail before spawning instead of turning a
+            # missing volume/env typo into a slow, unclear CLI failure.
+            raise NonRetriableLLMError("codex_home_missing")
+        source_auth = Path(source_home).expanduser() / "auth.json"
+        if not source_auth.is_file():
+            raise NonRetriableLLMError("codex_auth_file_missing", path=str(source_auth))
+        destination_auth = destination / "auth.json"
+        destination_auth.write_bytes(source_auth.read_bytes())
+        destination_auth.chmod(0o600)
         return str(destination)
 
     def _command(self, output_path: str) -> list[str]:
@@ -140,7 +149,7 @@ class CodexCLIProvider:
     @retry(
         stop=stop_after_attempt(2),
         wait=wait_exponential(multiplier=1, min=1, max=5),
-        retry=retry_if_exception_type(LLMError),
+        retry=retry_if_exception(_retry_codex_error),
         reraise=True,
     )
     async def _run_codex(self, prompt: str) -> str:
@@ -162,7 +171,7 @@ class CodexCLIProvider:
                     start_new_session=os.name == "posix",
                 )
             except FileNotFoundError as exc:
-                raise LLMError(
+                raise NonRetriableLLMError(
                     "codex_command_not_found", command=self.config.codex_command
                 ) from exc
 
@@ -185,6 +194,23 @@ class CodexCLIProvider:
 
             if proc.returncode != 0:
                 detail = (stderr_text or stdout_text or last_message).strip()
+                lowered = detail.lower()
+                if any(
+                    marker in lowered
+                    for marker in (
+                        "not logged in",
+                        "codex login",
+                        "authentication",
+                        "unauthorized",
+                        "invalid api key",
+                        "missing api key",
+                    )
+                ):
+                    raise NonRetriableLLMError(
+                        "codex_auth_failed",
+                        exit_code=proc.returncode,
+                        detail=detail[-2000:],
+                    )
                 raise LLMError(
                     "codex_exit_failed",
                     exit_code=proc.returncode,

@@ -1,6 +1,9 @@
 # ── Stage 1: build the React UI ───────────────────────────────────
 FROM node:20-slim AS ui-builder
-ARG CODEX_VERSION=0.145.0
+# Pinned Codex CLI used by the optional codex-cli provider. Bump only after
+# verification (0.172.0 verified against the exec flags used below); never use
+# a floating tag so an image rebuild cannot silently change the runtime contract.
+ARG CODEX_VERSION=0.172.0
 WORKDIR /ui
 COPY ui/mira/package.json ui/mira/package-lock.json ./
 RUN npm ci --no-audit --no-fund

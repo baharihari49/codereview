@@ -25,6 +25,41 @@ llm:
   # think by default such as DeepSeek v4.1 flash.
   # review_reasoning_effort: "medium"
 
+  # ── Per-purpose providers/connections (optional, deployment-only) ──
+  # Omit this block to keep the single connection above for every purpose.
+  # A purpose inherits any field it does not set: purpose → review purpose
+  # (security only) → global llm block. Security with no block follows the
+  # review tier; it never inherits the indexing tier.
+  #
+  # The whole llm.purposes block is stripped from repository `.mira.yaml`
+  # overlays. Endpoint, API-key env reference, Codex executable/auth path and
+  # sandbox stay operator configuration. Store only the env var NAME here,
+  # never the secret itself.
+  #
+  # purposes:
+  #   review:
+  #     model: "deepseek/deepseek-v4.1-flash"
+  #     provider: "openai"
+  #     base_url: "https://api.deepseek.com/v1"
+  #     api_key_env: "DEEPSEEK_API_KEY"
+  #     api_style: "chat"
+  #     # fallback_model: "..."  # only inherited when the connection is unchanged
+  #   indexing:
+  #     model: "anthropic/claude-haiku-4-5"
+  #     # provider/base_url/api_key_env omitted → inherit the global connection
+  #   # security: omitted → follow the resolved review purpose
+  #
+  # Moving one purpose to Codex CLI keeps codex_command/codex_home/
+  # codex_sandbox global. A stale DeepSeek dashboard model is ignored for that
+  # purpose instead of being passed to Codex; set the purpose model explicitly:
+  #   review:
+  #     provider: "codex-cli"
+  #     model: "gpt-5.2-codex"
+  #
+  # AWS Bedrock: region/aws_profile remain global (they are not purpose fields).
+  # NOTE: `purposes` is deployment config. Do not put it in a repository
+  # `.mira.yaml`; it will be ignored.
+
   # ── AWS Bedrock configuration (uncomment to use) ──
   # provider: "bedrock"
   # model: "us.anthropic.claude-sonnet-4-6-v1:0"

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from mira.config import LLMConfig
-from mira.exceptions import LLMError
+from mira.exceptions import LLMError, NonRetriableLLMError
 from mira.llm import create_llm
 from mira.llm.codex_cli import CodexCLIProvider
 
@@ -116,6 +116,19 @@ class TestCodexCLIProvider:
         assert (runtime_home / "auth.json").read_text() == '{"tokens": "secret"}'
         assert not (runtime_home / "config.toml").exists()
 
+    @pytest.mark.asyncio
+    async def test_missing_codex_home_fails_before_spawning(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("CODEX_HOME", raising=False)
+        spawn = AsyncMock()
+        monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+        provider = CodexCLIProvider(LLMConfig(provider="codex-cli"))
+
+        with pytest.raises(NonRetriableLLMError) as error:
+            await provider._run_codex("return JSON")
+
+        assert error.value.code == "codex_home_missing"
+        spawn.assert_not_awaited()
+
     def test_command_disables_user_rules_and_shell_environment_inheritance(self):
         provider = CodexCLIProvider(LLMConfig(provider="codex-cli"))
 
@@ -189,14 +202,17 @@ class TestCodexCLIProvider:
 
     @pytest.mark.asyncio
     async def test_subprocess_starts_in_an_isolated_process_group(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ):
+        source = tmp_path / "codex-home"
+        source.mkdir()
+        (source / "auth.json").write_text("{}")
         proc = AsyncMock()
         proc.returncode = 0
         proc.communicate.return_value = (b'{"ok": true}', b"")
         spawn = AsyncMock(return_value=proc)
         monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
-        provider = CodexCLIProvider(LLMConfig(provider="codex-cli"))
+        provider = CodexCLIProvider(LLMConfig(provider="codex-cli", codex_home=str(source)))
 
         result = await provider._run_codex("return JSON")
 
